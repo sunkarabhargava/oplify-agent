@@ -522,9 +522,3 @@ func (s *Store) FinishRun(ctx context.Context, runID int64, modelUsed, status st
 	)
 	return err
 }
-
-// BackupTo writes a consistent snapshot of the SQLite database to destPath.
-func (s *Store) BackupTo(ctx context.Context, destPath string) error {
-	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, destPath)
-	return err
-}
