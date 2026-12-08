@@ -130,7 +130,7 @@ func loadProviders() ([]ProviderConfig, error) {
 		}
 	}
 	if key := strings.TrimSpace(os.Getenv("GROQ_API_KEY")); key != "" {
-		model := envOrDefault("GROQ_MODEL", "llama-3.3-70b-versatile")
+		model := envOrDefault("GROQ_MODEL", "openai/gpt-oss-120b")
 		list = append(list, ProviderConfig{
 			Name:        "groq",
 			BaseURL:     "https://api.groq.com/openai/v1",
@@ -138,6 +138,28 @@ func loadProviders() ([]ProviderConfig, error) {
 			Model:       model,
 			CooldownSec: 60,
 		})
+	}
+	if key := strings.TrimSpace(os.Getenv("NVIDIA_API_KEY")); key != "" {
+		model := envOrDefault("NVIDIA_MODEL", "nvidia/nemotron-3.5-lightning-30b-a3b")
+		list = append(list, ProviderConfig{
+			Name:        "nvidia",
+			BaseURL:     "https://integrate.api.nvidia.com/v1",
+			APIKey:      key,
+			Model:       model,
+			CooldownSec: 60,
+		})
+	}
+	if key := strings.TrimSpace(os.Getenv("CLOUDFLARE_API_KEY")); key != "" {
+		if acctID := strings.TrimSpace(os.Getenv("CLOUDFLARE_ACCOUNT_ID")); acctID != "" {
+			model := envOrDefault("CLOUDFLARE_MODEL", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+			list = append(list, ProviderConfig{
+				Name:        "cloudflare",
+				BaseURL:     "https://api.cloudflare.com/client/v4/accounts/" + acctID + "/ai/v1",
+				APIKey:      key,
+				Model:       model,
+				CooldownSec: 60,
+			})
+		}
 	}
 	if key := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")); key != "" {
 		model := envOrDefault("OPENROUTER_MODEL", "openrouter/free")
@@ -150,7 +172,7 @@ func loadProviders() ([]ProviderConfig, error) {
 		})
 	}
 	if len(list) == 0 {
-		return nil, fmt.Errorf("at least one LLM provider key (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or LLM_PROVIDERS_JSON) is required")
+		return nil, fmt.Errorf("at least one LLM provider key (GEMINI_API_KEY, GROQ_API_KEY, NVIDIA_API_KEY, CLOUDFLARE_API_KEY+CLOUDFLARE_ACCOUNT_ID, OPENROUTER_API_KEY, or LLM_PROVIDERS_JSON) is required")
 	}
 	return list, nil
 }
