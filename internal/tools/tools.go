@@ -37,21 +37,23 @@ type Registry struct {
 	braveAPIKey string
 	tavilyKey   string
 	emailCfg    config.EmailConfig
+	resendURL   string
 	sendEmailFn func(ctx context.Context, cfg config.EmailConfig, subject, body string) error
 	nowFn       func() time.Time
 }
 
 // NewRegistry creates a tool registry backed by store and optional search API keys.
 func NewRegistry(st *store.Store, braveKey, tavilyKey string) *Registry {
-	return &Registry{
+	r := &Registry{
 		store:       st,
 		safeClient:  NewSSRFProtectedClient(20 * time.Second),
 		apiClient:   &http.Client{Timeout: 20 * time.Second},
 		braveAPIKey: strings.TrimSpace(braveKey),
 		tavilyKey:   strings.TrimSpace(tavilyKey),
-		sendEmailFn: sendSMTP,
 		nowFn:       time.Now,
 	}
+	r.sendEmailFn = r.sendEmailDefault
+	return r
 }
 
 // SetEmail enables outbound email delivery to the configured allowlisted recipient.

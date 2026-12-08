@@ -1,11 +1,14 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -14,9 +17,11 @@ import (
 	"github.com/oplify/oplify-agent/internal/config"
 )
 
+const defaultResendEndpoint = "https://api.resend.com/emails"
+
 func (r *Registry) execEmailSend(ctx context.Context, argsJSON string) string {
 	if !r.emailCfg.Enabled() {
-		return "error: email is not configured (set SMTP_USER and SMTP_PASS in .env)"
+		return "error: email is not configured (set RESEND_API_KEY + EMAIL_TO, or SMTP_USER + SMTP_PASS in .env)"
 	}
 
 	var args struct {
@@ -37,6 +42,52 @@ func (r *Registry) execEmailSend(ctx context.Context, argsJSON string) string {
 		return fmt.Sprintf("error: send email failed: %v", err)
 	}
 	return fmt.Sprintf("email sent to %s (subject: %q)", r.emailCfg.EmailTo, subject)
+}
+
+func (r *Registry) sendEmailDefault(ctx context.Context, cfg config.EmailConfig, subject, body string) error {
+	if cfg.ResendEnabled() {
+		endpoint := r.resendURL
+		if endpoint == "" {
+			endpoint = defaultResendEndpoint
+		}
+		return sendResend(ctx, r.apiClient, endpoint, cfg, subject, body)
+	}
+	return sendSMTP(ctx, cfg, subject, body)
+}
+
+func sendResend(ctx context.Context, client *http.Client, endpoint string, cfg config.EmailConfig, subject, body string) error {
+	from := sanitizeHeader(cfg.EmailFrom)
+	if from == "" {
+		from = "Oplify Agent <onboarding@resend.dev>"
+	}
+	payload, err := json.Marshal(map[string]any{
+		"from":    from,
+		"to":      []string{cfg.EmailTo},
+		"subject": sanitizeHeader(subject),
+		"text":    body,
+	})
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cfg.ResendAPIKey)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("resend request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("resend HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	return nil
 }
 
 func sanitizeHeader(s string) string {

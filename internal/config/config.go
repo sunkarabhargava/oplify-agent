@@ -19,18 +19,31 @@ type ProviderConfig struct {
 	CooldownSec int    `json:"cooldown_sec"`
 }
 
-// EmailConfig holds outbound SMTP settings (e.g. Gmail App Password on port 587).
+// EmailConfig holds outbound email settings (Resend HTTPS API or SMTP).
 type EmailConfig struct {
+	ResendAPIKey string
+	EmailFrom    string
+	EmailTo      string
+
 	SMTPHost string
 	SMTPPort int
 	SMTPUser string
 	SMTPPass string
-	EmailTo  string
 }
 
-// Enabled returns true when all required SMTP delivery fields are configured.
-func (e EmailConfig) Enabled() bool {
+// ResendEnabled returns true when Resend HTTPS delivery is configured.
+func (e EmailConfig) ResendEnabled() bool {
+	return e.ResendAPIKey != "" && e.EmailTo != ""
+}
+
+// SMTPEnabled returns true when SMTP delivery is configured.
+func (e EmailConfig) SMTPEnabled() bool {
 	return e.SMTPHost != "" && e.SMTPPort > 0 && e.SMTPUser != "" && e.SMTPPass != "" && e.EmailTo != ""
+}
+
+// Enabled returns true when either Resend or SMTP delivery is configured.
+func (e EmailConfig) Enabled() bool {
+	return e.ResendEnabled() || e.SMTPEnabled()
 }
 
 // Config holds all runtime settings for oplify-agent.
@@ -104,18 +117,29 @@ func Load(envFile string) (*Config, error) {
 }
 
 func loadEmailConfig() EmailConfig {
+	resendKey := strings.TrimSpace(os.Getenv("RESEND_API_KEY"))
 	user := strings.TrimSpace(os.Getenv("SMTP_USER"))
 	pass := strings.ReplaceAll(strings.TrimSpace(os.Getenv("SMTP_PASS")), " ", "")
 	to := strings.TrimSpace(os.Getenv("EMAIL_TO"))
 	if to == "" {
 		to = user
 	}
+	from := strings.TrimSpace(os.Getenv("EMAIL_FROM"))
+	if from == "" {
+		if resendKey != "" {
+			from = "Oplify Agent <onboarding@resend.dev>"
+		} else {
+			from = user
+		}
+	}
 	return EmailConfig{
-		SMTPHost: envOrDefault("SMTP_HOST", "smtp.gmail.com"),
-		SMTPPort: getEnvInt("SMTP_PORT", 587),
-		SMTPUser: user,
-		SMTPPass: pass,
-		EmailTo:  to,
+		ResendAPIKey: resendKey,
+		EmailFrom:    from,
+		EmailTo:      to,
+		SMTPHost:     envOrDefault("SMTP_HOST", "smtp.gmail.com"),
+		SMTPPort:     getEnvInt("SMTP_PORT", 587),
+		SMTPUser:     user,
+		SMTPPass:     pass,
 	}
 }
 

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -123,5 +124,43 @@ func TestEmailSendToolDefinitionAndSanitization(t *testing.T) {
 	rawMsg := string(buildRFC5322Message("me@gmail.com", "me@gmail.com", "Daily\r\nSubject: Evil", "Body"))
 	if strings.Contains(rawMsg, "Subject: Daily\r\nSubject: Evil") {
 		t.Fatalf("RFC5322 header injection not sanitized: %s", rawMsg)
+	}
+}
+
+func TestEmailSendViaResendHTTPS(t *testing.T) {
+	var authHeader string
+	var payload map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"email_123"}`))
+	}))
+	defer srv.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "resend.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := NewRegistry(st, "", "")
+	reg.resendURL = srv.URL
+	reg.SetEmail(config.EmailConfig{
+		ResendAPIKey: "re_test_key",
+		EmailFrom:    "Oplify Agent <onboarding@resend.dev>",
+		EmailTo:      "user@gmail.com",
+	})
+
+	out := reg.Execute(context.Background(), 1, "email_send", `{"subject":"Test Subject","body":"Hello via Resend"}`)
+	if !strings.Contains(out, "email sent to user@gmail.com") {
+		t.Fatalf("expected success output, got %s", out)
+	}
+	if authHeader != "Bearer re_test_key" {
+		t.Fatalf("unexpected auth header: %q", authHeader)
+	}
+	if payload["subject"] != "Test Subject" || payload["text"] != "Hello via Resend" {
+		t.Fatalf("unexpected payload: %+v", payload)
 	}
 }
