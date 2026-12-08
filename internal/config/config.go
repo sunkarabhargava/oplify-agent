@@ -19,6 +19,20 @@ type ProviderConfig struct {
 	CooldownSec int    `json:"cooldown_sec"`
 }
 
+// EmailConfig holds outbound SMTP settings (e.g. Gmail App Password on port 587).
+type EmailConfig struct {
+	SMTPHost string
+	SMTPPort int
+	SMTPUser string
+	SMTPPass string
+	EmailTo  string
+}
+
+// Enabled returns true when all required SMTP delivery fields are configured.
+func (e EmailConfig) Enabled() bool {
+	return e.SMTPHost != "" && e.SMTPPort > 0 && e.SMTPUser != "" && e.SMTPPass != "" && e.EmailTo != ""
+}
+
 // Config holds all runtime settings for oplify-agent.
 type Config struct {
 	TelegramBotToken string
@@ -29,6 +43,7 @@ type Config struct {
 
 	BraveSearchAPIKey string
 	TavilyAPIKey      string
+	Email             EmailConfig
 
 	MaxSteps           int
 	MaxConcurrency     int
@@ -77,6 +92,7 @@ func Load(envFile string) (*Config, error) {
 		Providers:          providers,
 		BraveSearchAPIKey:  strings.TrimSpace(os.Getenv("BRAVE_SEARCH_API_KEY")),
 		TavilyAPIKey:       strings.TrimSpace(os.Getenv("TAVILY_API_KEY")),
+		Email:              loadEmailConfig(),
 		MaxSteps:           getEnvInt("MAX_STEPS", 4),
 		MaxConcurrency:     getEnvInt("MAX_CONCURRENCY", 3),
 		CallTimeout:        time.Duration(getEnvInt("CALL_TIMEOUT_SEC", 25)) * time.Second,
@@ -85,6 +101,22 @@ func Load(envFile string) (*Config, error) {
 		SchedulerTick:      time.Duration(getEnvInt("SCHEDULER_TICK_SEC", 15)) * time.Second,
 		MaxHistoryMessages: getEnvInt("MAX_HISTORY_MESSAGES", 12),
 	}, nil
+}
+
+func loadEmailConfig() EmailConfig {
+	user := strings.TrimSpace(os.Getenv("SMTP_USER"))
+	pass := strings.ReplaceAll(strings.TrimSpace(os.Getenv("SMTP_PASS")), " ", "")
+	to := strings.TrimSpace(os.Getenv("EMAIL_TO"))
+	if to == "" {
+		to = user
+	}
+	return EmailConfig{
+		SMTPHost: envOrDefault("SMTP_HOST", "smtp.gmail.com"),
+		SMTPPort: getEnvInt("SMTP_PORT", 587),
+		SMTPUser: user,
+		SMTPPass: pass,
+		EmailTo:  to,
+	}
 }
 
 func loadProviders() ([]ProviderConfig, error) {

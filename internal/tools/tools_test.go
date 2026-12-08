@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/oplify/oplify-agent/internal/config"
 	"github.com/oplify/oplify-agent/internal/store"
 )
 
@@ -67,5 +68,60 @@ func TestExtractHTMLText(t *testing.T) {
 	got := collapseWhitespace(ExtractHTMLText(raw))
 	if got != "Hello World" {
 		t.Fatalf("expected 'Hello World', got %q", got)
+	}
+}
+
+func TestEmailSendToolDefinitionAndSanitization(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "email.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	reg := NewRegistry(st, "", "")
+	for _, d := range reg.Definitions() {
+		if d.Function.Name == "email_send" {
+			t.Fatal("email_send should not be exposed when unconfigured")
+		}
+	}
+
+	var gotSubj, gotBody string
+	reg.SetEmail(config.EmailConfig{
+		SMTPHost: "smtp.gmail.com",
+		SMTPPort: 587,
+		SMTPUser: "me@gmail.com",
+		SMTPPass: "abcd1234abcd1234",
+		EmailTo:  "me@gmail.com",
+	})
+	reg.sendEmailFn = func(_ context.Context, _ config.EmailConfig, subject, body string) error {
+		gotSubj = subject
+		gotBody = body
+		return nil
+	}
+
+	found := false
+	for _, d := range reg.Definitions() {
+		if d.Function.Name == "email_send" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("expected email_send in Definitions when configured")
+	}
+
+	out := reg.Execute(context.Background(), 1, "email_send", `{"subject":"Daily\r\nBcc: evil@attacker.com","body":"Hello from agent"}`)
+	if !strings.Contains(out, "email sent to me@gmail.com") {
+		t.Fatalf("unexpected output: %s", out)
+	}
+	if strings.ContainsAny(gotSubj, "\r\n") {
+		t.Fatalf("subject still contains CR/LF: %q", gotSubj)
+	}
+	if gotBody != "Hello from agent" {
+		t.Fatalf("unexpected body: %q", gotBody)
+	}
+
+	rawMsg := string(buildRFC5322Message("me@gmail.com", "me@gmail.com", "Daily\r\nSubject: Evil", "Body"))
+	if strings.Contains(rawMsg, "Subject: Daily\r\nSubject: Evil") {
+		t.Fatalf("RFC5322 header injection not sanitized: %s", rawMsg)
 	}
 }

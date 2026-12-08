@@ -35,6 +35,7 @@ func main() {
 
 	router := llm.NewRouter(cfg.Providers, cfg.CallTimeout)
 	registry := tools.NewRegistry(st, cfg.BraveSearchAPIKey, cfg.TavilyAPIKey)
+	registry.SetEmail(cfg.Email)
 	runner := agent.NewRunner(st, router, registry, cfg)
 	bot := telegram.NewBot(cfg.TelegramBotToken, cfg.AllowedUsers, st, router, runner)
 	sched := scheduler.NewLoop(st, runner, bot, cfg.SchedulerTick, cfg.MisfireWindow)

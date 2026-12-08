@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/oplify/oplify-agent/internal/config"
 	"github.com/oplify/oplify-agent/internal/llm"
 	"github.com/oplify/oplify-agent/internal/store"
 )
@@ -35,6 +36,8 @@ type Registry struct {
 	apiClient   *http.Client
 	braveAPIKey string
 	tavilyKey   string
+	emailCfg    config.EmailConfig
+	sendEmailFn func(ctx context.Context, cfg config.EmailConfig, subject, body string) error
 	nowFn       func() time.Time
 }
 
@@ -46,8 +49,14 @@ func NewRegistry(st *store.Store, braveKey, tavilyKey string) *Registry {
 		apiClient:   &http.Client{Timeout: 20 * time.Second},
 		braveAPIKey: strings.TrimSpace(braveKey),
 		tavilyKey:   strings.TrimSpace(tavilyKey),
+		sendEmailFn: sendSMTP,
 		nowFn:       time.Now,
 	}
+}
+
+// SetEmail enables outbound email delivery to the configured allowlisted recipient.
+func (r *Registry) SetEmail(cfg config.EmailConfig) {
+	r.emailCfg = cfg
 }
 
 // NewSSRFProtectedClient builds an HTTP client that blocks private, loopback, and link-local IPs
@@ -115,7 +124,7 @@ func IsBlockedIP(ip net.IP) bool {
 
 // Definitions returns the OpenAI-format tool definitions exposed to the LLM.
 func (r *Registry) Definitions() []llm.ToolDef {
-	return []llm.ToolDef{
+	defs := []llm.ToolDef{
 		{
 			Type: "function",
 			Function: llm.FunctionDef{
@@ -192,6 +201,24 @@ func (r *Registry) Definitions() []llm.ToolDef {
 			},
 		},
 	}
+	if r.emailCfg.Enabled() {
+		defs = append(defs, llm.ToolDef{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        "email_send",
+				Description: "Send an email to the user's configured email address (e.g. for digests, summaries, or alerts).",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"subject": map[string]any{"type": "string", "description": "Short email subject line"},
+						"body":    map[string]any{"type": "string", "description": "Plain-text email body"},
+					},
+					"required": []string{"subject", "body"},
+				},
+			},
+		})
+	}
+	return defs
 }
 
 // Execute runs the named tool with raw JSON arguments scoped to chatID.
@@ -207,6 +234,8 @@ func (r *Registry) Execute(ctx context.Context, chatID int64, name, argsJSON str
 		return r.execMemorySearch(ctx, chatID, argsJSON)
 	case "schedule_job":
 		return r.execScheduleJob(ctx, chatID, argsJSON)
+	case "email_send":
+		return r.execEmailSend(ctx, argsJSON)
 	default:
 		return fmt.Sprintf("error: unknown tool %q", name)
 	}
