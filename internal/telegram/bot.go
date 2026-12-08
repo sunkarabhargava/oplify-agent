@@ -151,7 +151,7 @@ func (b *Bot) handleMessage(ctx context.Context, msg *message) {
 	}
 	if err != nil {
 		log.Printf("agent error for chat %d: %v", msg.Chat.ID, err)
-		_ = b.SendText(ctx, msg.Chat.ID, fmt.Sprintf("Error: %v", err))
+		_ = b.SendText(ctx, msg.Chat.ID, formatUserError(err))
 		return
 	}
 	if err := b.SendText(ctx, msg.Chat.ID, reply); err != nil {
@@ -288,6 +288,20 @@ func (b *Bot) sendChatAction(ctx context.Context, chatID int64, action string) e
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 	return nil
+}
+
+func formatUserError(err error) string {
+	msg := err.Error()
+	if strings.Contains(msg, "HTTP 503") || strings.Contains(msg, "UNAVAILABLE") {
+		return "The model is temporarily busy (HTTP 503). Please try again in a moment."
+	}
+	if strings.Contains(msg, "cooldown") || strings.Contains(msg, "HTTP 429") {
+		return "Free model rate limit reached temporarily. Please retry shortly (check /status)."
+	}
+	if len(msg) > 220 {
+		msg = msg[:220] + "..."
+	}
+	return "Error: " + msg
 }
 
 // SplitMessage splits s into chunks of at most maxRunes runes, preferring newline boundaries.

@@ -92,3 +92,76 @@ func TestRunnerToolLoopAndDedup(t *testing.T) {
 		t.Fatalf("expected saved profile memory, got %d (err=%v)", len(profiles), err)
 	}
 }
+
+func TestRunnerMidTurnFallbackOnStep2Failure(t *testing.T) {
+	var primaryCalls atomic.Int32
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := primaryCalls.Add(1)
+		if n == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{
+					{
+						"message": map[string]any{
+							"role": "assistant",
+							"tool_calls": []map[string]any{
+								{
+									"id":   "call_1",
+									"type": "function",
+									"function": map[string]any{
+										"name":      "memory_save",
+										"arguments": `{"kind":"profile","content":"Lives in Hyderabad"}`,
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":503,"message":"high demand"}}`))
+	}))
+	defer primary.Close()
+
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"role": "assistant", "content": "Noted via fallback!"}},
+			},
+		})
+	}))
+	defer fallback.Close()
+
+	st, err := store.Open(filepath.Join(t.TempDir(), "fallback.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cfg := &config.Config{
+		MaxSteps:           4,
+		MaxConcurrency:     2,
+		CallTimeout:        5 * time.Second,
+		RunTimeout:         20 * time.Second,
+		MaxHistoryMessages: 10,
+		Providers: []config.ProviderConfig{
+			{Name: "primary", BaseURL: primary.URL, APIKey: "k1", Model: "m1", CooldownSec: 30},
+			{Name: "fallback", BaseURL: fallback.URL, APIKey: "k2", Model: "m2", CooldownSec: 30},
+		},
+	}
+
+	rt := llm.NewRouter(cfg.Providers, cfg.CallTimeout)
+	reg := tools.NewRegistry(st, "", "")
+	runner := NewRunner(st, rt, reg, cfg)
+
+	reply, err := runner.Run(context.Background(), 77, "telegram", "tg:77:1", "Remember I live in Hyderabad")
+	if err != nil {
+		t.Fatalf("expected mid-turn fallback to succeed, got %v", err)
+	}
+	if reply != "Noted via fallback!" {
+		t.Fatalf("unexpected reply: %q", reply)
+	}
+}

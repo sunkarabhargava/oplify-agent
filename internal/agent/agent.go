@@ -81,11 +81,12 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 		_ = r.store.FinishRun(context.Background(), runID, modelUsed, status, stepsUsed, errText)
 	}
 
-	msgs, err := r.buildMessages(runCtx, chatID, triggerType, input)
+	baseMsgs, err := r.buildMessages(runCtx, chatID, triggerType, input)
 	if err != nil {
 		finish("error", err)
 		return "", err
 	}
+	msgs := append([]llm.Message(nil), baseMsgs...)
 
 	if err := r.store.SaveMessage(runCtx, store.MessageRow{
 		ChatID:  chatID,
@@ -97,7 +98,10 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 	}
 
 	toolDefs := r.tools.Definitions()
-	var pinnedProvider string
+	var (
+		pinnedProvider string
+		toolLog        []string
+	)
 
 	for step := 0; step < r.cfg.MaxSteps; step++ {
 		stepsUsed = step + 1
@@ -110,6 +114,16 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 			}
 		} else {
 			res, err = r.router.ChatPinned(runCtx, pinnedProvider, msgs, toolDefs)
+			if err != nil {
+				// Pinned provider failed mid-turn; fall back cleanly using normalized tool summaries
+				// so provider-specific tool_call metadata (e.g. thought_signature) doesn't break.
+				msgs = buildFallbackMessages(baseMsgs, toolLog)
+				res, err = r.router.ChatFirstHealthy(runCtx, msgs, toolDefs)
+				if err == nil {
+					pinnedProvider = res.ProviderName
+					modelUsed = res.ProviderName + "/" + res.Model
+				}
+			}
 		}
 		if err != nil {
 			finish("error", err)
@@ -138,6 +152,7 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 
 		for _, tc := range res.ToolCalls {
 			out := r.tools.Execute(runCtx, chatID, tc.Function.Name, tc.Function.Arguments)
+			toolLog = append(toolLog, fmt.Sprintf("- %s(%s) => %s", tc.Function.Name, tc.Function.Arguments, out))
 			msgs = append(msgs, llm.Message{
 				Role:       "tool",
 				ToolCallID: tc.ID,
@@ -213,4 +228,13 @@ func formatStoredInput(triggerType, input string) string {
 		return "[Scheduled Task] " + input
 	}
 	return input
+}
+
+func buildFallbackMessages(baseMsgs []llm.Message, toolLog []string) []llm.Message {
+	out := append([]llm.Message(nil), baseMsgs...)
+	if len(toolLog) == 0 {
+		return out
+	}
+	summary := "The following tools already ran for the user's request above (do not repeat write/save/schedule calls that already succeeded):\n" + strings.Join(toolLog, "\n") + "\n\nPlease complete the response or run any remaining read-only steps."
+	return append(out, llm.Message{Role: "user", Content: summary})
 }

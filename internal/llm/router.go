@@ -205,6 +205,7 @@ func (r *Router) clearError(st *providerState) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st.lastError = ""
+	st.cooldownUntil = time.Time{}
 }
 
 type chatCompletionReq struct {
@@ -228,9 +229,6 @@ type chatCompletionResp struct {
 }
 
 func (r *Router) callProvider(ctx context.Context, st *providerState, messages []Message, tools []ToolDef) (*ChatResult, error) {
-	callCtx, cancel := context.WithTimeout(ctx, r.callTimeout)
-	defer cancel()
-
 	payload := chatCompletionReq{
 		Model:    st.cfg.Model,
 		Messages: messages,
@@ -242,11 +240,39 @@ func (r *Router) callProvider(ctx context.Context, st *providerState, messages [
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-
 	endpoint := strings.TrimRight(st.cfg.BaseURL, "/") + "/chat/completions"
+
+	const maxAttempts = 2
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(1200 * time.Millisecond):
+			}
+		}
+
+		res, retryable, err := r.doAttempt(ctx, st, endpoint, body)
+		if err == nil {
+			r.clearError(st)
+			return res, nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func (r *Router) doAttempt(ctx context.Context, st *providerState, endpoint string, body []byte) (*ChatResult, bool, error) {
+	callCtx, cancel := context.WithTimeout(ctx, r.callTimeout)
+	defer cancel()
+
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
+		return nil, false, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+st.cfg.APIKey)
@@ -254,49 +280,54 @@ func (r *Router) callProvider(ctx context.Context, st *providerState, messages [
 	resp, err := r.httpClient.Do(req)
 	if err != nil {
 		r.markCooldown(st, 0, err.Error())
-		return nil, fmt.Errorf("%s request failed: %w", st.cfg.Name, err)
+		return nil, false, fmt.Errorf("%s request failed: %w", st.cfg.Name, err)
 	}
 	defer resp.Body.Close()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		r.markCooldown(st, 0, err.Error())
-		return nil, fmt.Errorf("%s read response: %w", st.cfg.Name, err)
+		return nil, false, fmt.Errorf("%s read response: %w", st.cfg.Name, err)
 	}
 
+	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout {
+		cd := parseRetryAfter(resp.Header.Get("Retry-After"), time.Duration(st.cfg.CooldownSec)*time.Second)
+		msg := fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(respBytes), 200))
+		r.markCooldown(st, cd, msg)
+		return nil, true, fmt.Errorf("%s error: %s", st.cfg.Name, msg)
+	}
 	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		cd := parseRetryAfter(resp.Header.Get("Retry-After"), time.Duration(st.cfg.CooldownSec)*time.Second)
 		msg := fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(respBytes), 200))
 		r.markCooldown(st, cd, msg)
-		return nil, fmt.Errorf("%s error: %s", st.cfg.Name, msg)
+		return nil, false, fmt.Errorf("%s error: %s", st.cfg.Name, msg)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg := fmt.Sprintf("HTTP %d: %s", resp.StatusCode, truncate(string(respBytes), 200))
 		r.markCooldown(st, 0, msg)
-		return nil, fmt.Errorf("%s error: %s", st.cfg.Name, msg)
+		return nil, false, fmt.Errorf("%s error: %s", st.cfg.Name, msg)
 	}
 
 	var parsed chatCompletionResp
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
 		r.markCooldown(st, 0, err.Error())
-		return nil, fmt.Errorf("%s decode response: %w", st.cfg.Name, err)
+		return nil, false, fmt.Errorf("%s decode response: %w", st.cfg.Name, err)
 	}
 	if parsed.Error != nil {
 		r.markCooldown(st, 0, parsed.Error.Message)
-		return nil, fmt.Errorf("%s API error: %s", st.cfg.Name, parsed.Error.Message)
+		return nil, false, fmt.Errorf("%s API error: %s", st.cfg.Name, parsed.Error.Message)
 	}
 	if len(parsed.Choices) == 0 {
-		return nil, fmt.Errorf("%s returned empty choices", st.cfg.Name)
+		return nil, false, fmt.Errorf("%s returned empty choices", st.cfg.Name)
 	}
 
-	r.clearError(st)
 	msg := parsed.Choices[0].Message
 	return &ChatResult{
 		Content:      strings.TrimSpace(msg.Content),
 		ToolCalls:    msg.ToolCalls,
 		ProviderName: st.cfg.Name,
 		Model:        st.cfg.Model,
-	}, nil
+	}, false, nil
 }
 
 func parseRetryAfter(raw string, fallback time.Duration) time.Duration {

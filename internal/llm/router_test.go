@@ -112,3 +112,37 @@ func TestRouterPreservesToolCallExtraContent(t *testing.T) {
 		t.Fatalf("expected thought_signature preserved in marshaled tool call, got %s", string(b))
 	}
 }
+
+func TestRouterRetriesTransient503(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":{"code":503,"message":"high demand"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"role": "assistant", "content": "recovered on retry"}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	router := NewRouter([]config.ProviderConfig{
+		{Name: "gemini", BaseURL: srv.URL, APIKey: "k", Model: "m", CooldownSec: 30},
+	}, 5*time.Second)
+
+	res, err := router.ChatFirstHealthy(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil)
+	if err != nil {
+		t.Fatalf("expected transient 503 retry to succeed, got %v", err)
+	}
+	if res.Content != "recovered on retry" || attempts != 2 {
+		t.Fatalf("unexpected result=%+v attempts=%d", res, attempts)
+	}
+	if !router.Status()[0].Healthy {
+		t.Fatalf("expected provider to remain healthy after recovery")
+	}
+}
