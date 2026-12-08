@@ -1,0 +1,6 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+oplify-agent
+bin/

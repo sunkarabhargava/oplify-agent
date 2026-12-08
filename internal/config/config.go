@@ -1,0 +1,208 @@
+package config
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ProviderConfig defines an OpenAI-compatible LLM endpoint and model.
+type ProviderConfig struct {
+	Name        string `json:"name"`
+	BaseURL     string `json:"base_url"`
+	APIKey      string `json:"api_key"`
+	Model       string `json:"model"`
+	CooldownSec int    `json:"cooldown_sec"`
+}
+
+// Config holds all runtime settings for oplify-agent.
+type Config struct {
+	TelegramBotToken string
+	AllowedUsers     map[int64]struct{}
+	DBPath           string
+
+	Providers []ProviderConfig
+
+	BraveSearchAPIKey string
+	TavilyAPIKey      string
+
+	MaxSteps           int
+	MaxConcurrency     int
+	CallTimeout        time.Duration
+	RunTimeout         time.Duration
+	MisfireWindow      time.Duration
+	SchedulerTick      time.Duration
+	MaxHistoryMessages int
+}
+
+// Load reads environment variables (optionally seeded from .env) into Config.
+func Load(envFile string) (*Config, error) {
+	if envFile != "" {
+		if err := loadDotEnv(envFile); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("load env file: %w", err)
+		}
+	}
+
+	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+	if token == "" {
+		return nil, fmt.Errorf("TELEGRAM_BOT_TOKEN is required")
+	}
+
+	allowed, err := parseAllowedUsers(os.Getenv("TELEGRAM_ALLOWED_USERS"))
+	if err != nil {
+		return nil, err
+	}
+	if len(allowed) == 0 {
+		return nil, fmt.Errorf("TELEGRAM_ALLOWED_USERS must contain at least one numeric Telegram user ID")
+	}
+
+	providers, err := loadProviders()
+	if err != nil {
+		return nil, err
+	}
+
+	dbPath := strings.TrimSpace(os.Getenv("DB_PATH"))
+	if dbPath == "" {
+		dbPath = "./agent.db"
+	}
+
+	return &Config{
+		TelegramBotToken:   token,
+		AllowedUsers:       allowed,
+		DBPath:             dbPath,
+		Providers:          providers,
+		BraveSearchAPIKey:  strings.TrimSpace(os.Getenv("BRAVE_SEARCH_API_KEY")),
+		TavilyAPIKey:       strings.TrimSpace(os.Getenv("TAVILY_API_KEY")),
+		MaxSteps:           getEnvInt("MAX_STEPS", 4),
+		MaxConcurrency:     getEnvInt("MAX_CONCURRENCY", 3),
+		CallTimeout:        time.Duration(getEnvInt("CALL_TIMEOUT_SEC", 25)) * time.Second,
+		RunTimeout:         time.Duration(getEnvInt("RUN_TIMEOUT_SEC", 90)) * time.Second,
+		MisfireWindow:      time.Duration(getEnvInt("SCHEDULE_MISFIRE_WINDOW_SEC", 3600)) * time.Second,
+		SchedulerTick:      time.Duration(getEnvInt("SCHEDULER_TICK_SEC", 15)) * time.Second,
+		MaxHistoryMessages: getEnvInt("MAX_HISTORY_MESSAGES", 12),
+	}, nil
+}
+
+func loadProviders() ([]ProviderConfig, error) {
+	if raw := strings.TrimSpace(os.Getenv("LLM_PROVIDERS_JSON")); raw != "" {
+		var list []ProviderConfig
+		if err := json.Unmarshal([]byte(raw), &list); err != nil {
+			return nil, fmt.Errorf("parse LLM_PROVIDERS_JSON: %w", err)
+		}
+		var valid []ProviderConfig
+		for _, p := range list {
+			if strings.TrimSpace(p.APIKey) != "" && strings.TrimSpace(p.BaseURL) != "" && strings.TrimSpace(p.Model) != "" {
+				if p.CooldownSec <= 0 {
+					p.CooldownSec = 60
+				}
+				valid = append(valid, p)
+			}
+		}
+		if len(valid) == 0 {
+			return nil, fmt.Errorf("LLM_PROVIDERS_JSON has no valid entries with api_key, base_url, and model")
+		}
+		return valid, nil
+	}
+
+	var list []ProviderConfig
+	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
+		model := envOrDefault("GEMINI_MODEL", "gemini-2.5-flash")
+		list = append(list, ProviderConfig{
+			Name:        "gemini",
+			BaseURL:     "https://generativelanguage.googleapis.com/v1beta/openai",
+			APIKey:      key,
+			Model:       model,
+			CooldownSec: 60,
+		})
+	}
+	if key := strings.TrimSpace(os.Getenv("GROQ_API_KEY")); key != "" {
+		model := envOrDefault("GROQ_MODEL", "llama-3.3-70b-versatile")
+		list = append(list, ProviderConfig{
+			Name:        "groq",
+			BaseURL:     "https://api.groq.com/openai/v1",
+			APIKey:      key,
+			Model:       model,
+			CooldownSec: 60,
+		})
+	}
+	if key := strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")); key != "" {
+		model := envOrDefault("OPENROUTER_MODEL", "openrouter/free")
+		list = append(list, ProviderConfig{
+			Name:        "openrouter",
+			BaseURL:     "https://openrouter.ai/api/v1",
+			APIKey:      key,
+			Model:       model,
+			CooldownSec: 60,
+		})
+	}
+	if len(list) == 0 {
+		return nil, fmt.Errorf("at least one LLM provider key (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, or LLM_PROVIDERS_JSON) is required")
+	}
+	return list, nil
+}
+
+func parseAllowedUsers(raw string) (map[int64]struct{}, error) {
+	out := make(map[int64]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid Telegram user ID %q: %w", part, err)
+		}
+		out[id] = struct{}{}
+	}
+	return out, nil
+}
+
+func loadDotEnv(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		v = strings.Trim(v, `"'`)
+		if k != "" && os.Getenv(k) == "" {
+			_ = os.Setenv(k, v)
+		}
+	}
+	return scanner.Err()
+}
+
+func getEnvInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	val, err := strconv.Atoi(raw)
+	if err != nil || val <= 0 {
+		return fallback
+	}
+	return val
+}
+
+func envOrDefault(key, fallback string) string {
+	if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+		return val
+	}
+	return fallback
+}

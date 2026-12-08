@@ -1,0 +1,34 @@
+name: Build and Deploy oplify-agent
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Run tests
+        run: go test -v ./...
+
+      - name: Build static Linux amd64 binary
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o oplify-agent ./cmd/agent
+
+      - name: Deploy to OCI VM
+        env:
+          SSH_KEY: ${{ secrets.OCI_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.OCI_HOST }}
+          SSH_USER: ${{ secrets.OCI_USER }}
+        run: |
+          install -m 600 /dev/null ~/.ssh/oci_key
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/oci_key
+          scp -i ~/.ssh/oci_key -o StrictHostKeyChecking=accept-new oplify-agent "$SSH_USER@$SSH_HOST:/opt/oplify-agent/oplify-agent.new"
+          ssh -i ~/.ssh/oci_key -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" \
+            "mv /opt/oplify-agent/oplify-agent.new /opt/oplify-agent/oplify-agent && chmod +x /opt/oplify-agent/oplify-agent && sudo systemctl restart oplify-agent"

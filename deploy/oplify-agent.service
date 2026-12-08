@@ -1,0 +1,21 @@
+[Unit]
+Description=Oplify Personal AI Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/oplify-agent
+EnvironmentFile=/opt/oplify-agent/.env
+Environment=GOMEMLIMIT=350MiB
+ExecStart=/opt/oplify-agent/oplify-agent
+Restart=always
+RestartSec=2
+MemoryMax=450M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
