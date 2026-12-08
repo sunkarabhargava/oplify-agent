@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,6 +71,67 @@ type ProviderStatus struct {
 	LastError     string
 }
 
+// Tier selects which model capability ordering to prefer for a prompt.
+type Tier string
+
+const (
+	TierFast      Tier = "fast"
+	TierReasoning Tier = "reasoning"
+)
+
+var (
+	fastOrder = map[string]int{
+		"gemini":          0,
+		"nvidia":          1,
+		"gemini-fallback": 2,
+		"cloudflare":      3,
+		"groq":            4,
+		"openrouter":      5,
+	}
+	reasoningOrder = map[string]int{
+		"groq":            0,
+		"gemini":          1,
+		"gemini-fallback": 2,
+		"cloudflare":      3,
+		"nvidia":          4,
+		"openrouter":      5,
+	}
+	reasoningKeywords = []string{
+		"debug", "architect", "architecture", "design", "compare", "comparison",
+		"tradeoff", "trade-off", "analyze", "analysis", "explain why", "refactor",
+		"optimize", "review", "plan", "roadmap", "research", "deep dive",
+		"pros and cons", "implement", "write code", "algorithm", "summarize",
+	}
+)
+
+// ClassifyPrompt chooses TierFast or TierReasoning deterministically and strips any /deep or /fast prefix.
+func ClassifyPrompt(raw string) (Tier, string) {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+
+	if lower == "/deep" || strings.HasPrefix(lower, "/deep ") {
+		return TierReasoning, strings.TrimSpace(trimmed[len("/deep"):])
+	}
+	if lower == "/fast" || strings.HasPrefix(lower, "/fast ") {
+		return TierFast, strings.TrimSpace(trimmed[len("/fast"):])
+	}
+
+	if len([]rune(trimmed)) >= 400 || strings.Contains(trimmed, "```") {
+		return TierReasoning, trimmed
+	}
+	for _, marker := range []string{"panic:", "traceback", "error:", "func ", "class ", "select "} {
+		if strings.Contains(lower, marker) {
+			return TierReasoning, trimmed
+		}
+	}
+	for _, kw := range reasoningKeywords {
+		if strings.Contains(lower, kw) {
+			return TierReasoning, trimmed
+		}
+	}
+	return TierFast, trimmed
+}
+
 // ErrAllProvidersInCooldown is returned when every configured provider is cooling down.
 var ErrAllProvidersInCooldown = errors.New("all LLM providers are currently in cooldown")
 
@@ -105,9 +167,9 @@ func NewRouter(providers []config.ProviderConfig, callTimeout time.Duration) *Ro
 	}
 }
 
-// ChatFirstHealthy tries available healthy providers in order for the initial step of a run.
-func (r *Router) ChatFirstHealthy(ctx context.Context, messages []Message, tools []ToolDef) (*ChatResult, error) {
-	candidates := r.healthyProviders()
+// ChatFirstHealthy tries available healthy providers in tier-preferred order for the initial step of a run.
+func (r *Router) ChatFirstHealthy(ctx context.Context, tier Tier, messages []Message, tools []ToolDef) (*ChatResult, error) {
+	candidates := r.healthyProviders(tier)
 	if len(candidates) == 0 {
 		return nil, r.cooldownErr()
 	}
@@ -153,7 +215,7 @@ func (r *Router) Status() []ProviderStatus {
 	return out
 }
 
-func (r *Router) healthyProviders() []*providerState {
+func (r *Router) healthyProviders(tier Tier) []*providerState {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.nowFn()
@@ -162,6 +224,23 @@ func (r *Router) healthyProviders() []*providerState {
 		if !now.Before(st.cooldownUntil) {
 			out = append(out, st)
 		}
+	}
+	ranks := fastOrder
+	if tier == TierReasoning {
+		ranks = reasoningOrder
+	}
+	if tier != "" {
+		sort.SliceStable(out, func(i, j int) bool {
+			ri, oki := ranks[out[i].cfg.Name]
+			if !oki {
+				ri = 100
+			}
+			rj, okj := ranks[out[j].cfg.Name]
+			if !okj {
+				rj = 100
+			}
+			return ri < rj
+		})
 	}
 	return out
 }

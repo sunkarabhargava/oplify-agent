@@ -165,7 +165,7 @@ func (b *Bot) handleSlashCommand(ctx context.Context, chatID int64, text string)
 
 	switch cmd {
 	case "/start", "/help":
-		help := "Oplify Agent ready.\nCommands:\n/status - Show LLM provider health\n/jobs - List active scheduled jobs\n/clear - Clear conversation history (keeps memories & jobs)"
+		help := "Oplify Agent ready.\nCommands:\n/deep <prompt> - Force strongest reasoning model\n/fast <prompt> - Force fast lightweight model\n/status - Show LLM provider health\n/jobs - List active scheduled jobs\n/clear - Clear conversation history (keeps memories & jobs)"
 		_ = b.SendText(ctx, chatID, help)
 		return true
 

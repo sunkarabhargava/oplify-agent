@@ -44,6 +44,11 @@ func NewRunner(st *store.Store, rt *llm.Router, reg *tools.Registry, cfg *config
 
 // Run executes one bounded agent turn for chatID and returns the final reply text.
 func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, input string) (string, error) {
+	tier, cleanInput := llm.ClassifyPrompt(input)
+	if cleanInput == "" {
+		return "Please include a prompt after /deep or /fast.", nil
+	}
+
 	if dedupKey != "" {
 		isNew, err := r.store.CheckAndRecordDedup(ctx, dedupKey)
 		if err != nil {
@@ -81,7 +86,7 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 		_ = r.store.FinishRun(context.Background(), runID, modelUsed, status, stepsUsed, errText)
 	}
 
-	baseMsgs, err := r.buildMessages(runCtx, chatID, triggerType, input)
+	baseMsgs, err := r.buildMessages(runCtx, chatID, triggerType, cleanInput)
 	if err != nil {
 		finish("error", err)
 		return "", err
@@ -91,7 +96,7 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 	if err := r.store.SaveMessage(runCtx, store.MessageRow{
 		ChatID:  chatID,
 		Role:    "user",
-		Content: formatStoredInput(triggerType, input),
+		Content: formatStoredInput(triggerType, cleanInput),
 	}); err != nil {
 		finish("error", err)
 		return "", fmt.Errorf("save user message: %w", err)
@@ -107,10 +112,10 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 		stepsUsed = step + 1
 		var res *llm.ChatResult
 		if step == 0 {
-			res, err = r.router.ChatFirstHealthy(runCtx, msgs, toolDefs)
+			res, err = r.router.ChatFirstHealthy(runCtx, tier, msgs, toolDefs)
 			if err == nil {
 				pinnedProvider = res.ProviderName
-				modelUsed = res.ProviderName + "/" + res.Model
+				modelUsed = fmt.Sprintf("%s/%s (%s)", res.ProviderName, res.Model, tier)
 			}
 		} else {
 			res, err = r.router.ChatPinned(runCtx, pinnedProvider, msgs, toolDefs)
@@ -118,10 +123,10 @@ func (r *Runner) Run(ctx context.Context, chatID int64, triggerType, dedupKey, i
 				// Pinned provider failed mid-turn; fall back cleanly using normalized tool summaries
 				// so provider-specific tool_call metadata (e.g. thought_signature) doesn't break.
 				msgs = buildFallbackMessages(baseMsgs, toolLog)
-				res, err = r.router.ChatFirstHealthy(runCtx, msgs, toolDefs)
+				res, err = r.router.ChatFirstHealthy(runCtx, tier, msgs, toolDefs)
 				if err == nil {
 					pinnedProvider = res.ProviderName
-					modelUsed = res.ProviderName + "/" + res.Model
+					modelUsed = fmt.Sprintf("%s/%s (%s)", res.ProviderName, res.Model, tier)
 				}
 			}
 		}
