@@ -27,8 +27,9 @@ jobs:
           SSH_HOST: ${{ secrets.OCI_HOST }}
           SSH_USER: ${{ secrets.OCI_USER }}
         run: |
+          install -d -m 700 ~/.ssh
           install -m 600 /dev/null ~/.ssh/oci_key
           printf '%s\n' "$SSH_KEY" > ~/.ssh/oci_key
           scp -i ~/.ssh/oci_key -o StrictHostKeyChecking=accept-new oplify-agent "$SSH_USER@$SSH_HOST:/opt/oplify-agent/oplify-agent.new"
           ssh -i ~/.ssh/oci_key -o StrictHostKeyChecking=accept-new "$SSH_USER@$SSH_HOST" \
-            "mv /opt/oplify-agent/oplify-agent.new /opt/oplify-agent/oplify-agent && chmod +x /opt/oplify-agent/oplify-agent && sudo systemctl restart oplify-agent"
+            "mv /opt/oplify-agent/oplify-agent.new /opt/oplify-agent/oplify-agent && chmod +x /opt/oplify-agent/oplify-agent && if [ -f /opt/oplify-agent/.env ]; then sudo systemctl restart oplify-agent; else echo 'Deployed binary; create /opt/oplify-agent/.env and run: sudo systemctl enable --now oplify-agent'; fi"
