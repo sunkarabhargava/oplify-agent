@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oplify/oplify-agent/internal/config"
+	"github.com/oplify/oplify-agent/internal/format"
 )
 
 const defaultResendEndpoint = "https://api.resend.com/emails"
@@ -64,6 +65,7 @@ func sendResend(ctx context.Context, client *http.Client, endpoint string, cfg c
 		"from":    from,
 		"to":      []string{cfg.EmailTo},
 		"subject": sanitizeHeader(subject),
+		"html":    format.MarkdownToEmailHTML(subject, body),
 		"text":    body,
 	})
 	if err != nil {
@@ -100,9 +102,15 @@ func buildRFC5322Message(from, to, subject, body string) []byte {
 	cleanFrom := sanitizeHeader(from)
 	cleanTo := sanitizeHeader(to)
 	cleanSubj := sanitizeHeader(subject)
+	htmlBody := format.MarkdownToEmailHTML(cleanSubj, body)
+	boundary := "oplify-alt-boundary-9f3c"
 	msg := fmt.Sprintf(
-		"From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\n\r\n%s\r\n",
-		cleanFrom, cleanTo, cleanSubj, body,
+		"From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=%q\r\n\r\n"+
+			"--%s\r\nContent-Type: text/plain; charset=\"UTF-8\"\r\n\r\n%s\r\n\r\n"+
+			"--%s\r\nContent-Type: text/html; charset=\"UTF-8\"\r\n\r\n%s\r\n\r\n--%s--\r\n",
+		cleanFrom, cleanTo, cleanSubj, boundary,
+		boundary, body,
+		boundary, htmlBody, boundary,
 	)
 	return []byte(msg)
 }

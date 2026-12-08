@@ -213,7 +213,7 @@ func (r *Registry) Definitions() []llm.ToolDef {
 					"type": "object",
 					"properties": map[string]any{
 						"subject": map[string]any{"type": "string", "description": "Short email subject line"},
-						"body":    map[string]any{"type": "string", "description": "Plain-text email body"},
+						"body":    map[string]any{"type": "string", "description": "Markdown email body (automatically rendered to styled HTML + plain text)"},
 					},
 					"required": []string{"subject", "body"},
 				},

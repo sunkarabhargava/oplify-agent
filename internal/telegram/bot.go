@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/oplify/oplify-agent/internal/agent"
+	"github.com/oplify/oplify-agent/internal/format"
 	"github.com/oplify/oplify-agent/internal/llm"
 	"github.com/oplify/oplify-agent/internal/store"
 )
@@ -165,19 +166,19 @@ func (b *Bot) handleSlashCommand(ctx context.Context, chatID int64, text string)
 
 	switch cmd {
 	case "/start", "/help":
-		help := "Oplify Agent ready.\nCommands:\n/deep <prompt> - Force strongest reasoning model\n/fast <prompt> - Force fast lightweight model\n/status - Show LLM provider health\n/jobs - List active scheduled jobs\n/clear - Clear conversation history (keeps memories & jobs)"
+		help := "### Oplify Agent Ready\n- `/deep <prompt>` — Force strongest reasoning model\n- `/fast <prompt>` — Force fast lightweight model\n- `/status` — Show LLM provider health\n- `/jobs` — List active scheduled jobs\n- `/clear` — Clear conversation history (keeps memories & jobs)"
 		_ = b.SendText(ctx, chatID, help)
 		return true
 
 	case "/status":
 		var sb strings.Builder
-		sb.WriteString("LLM Provider Status:\n")
+		sb.WriteString("### LLM Provider Status\n")
 		for _, st := range b.router.Status() {
 			if st.Healthy {
-				fmt.Fprintf(&sb, "- %s (%s): healthy\n", st.Name, st.Model)
+				fmt.Fprintf(&sb, "- **%s** (`%s`): healthy\n", st.Name, st.Model)
 			} else {
 				rem := time.Until(st.CooldownUntil).Round(time.Second)
-				fmt.Fprintf(&sb, "- %s (%s): cooldown (%s) - %s\n", st.Name, st.Model, rem, st.LastError)
+				fmt.Fprintf(&sb, "- **%s** (`%s`): cooldown (%s) — %s\n", st.Name, st.Model, rem, st.LastError)
 			}
 		}
 		_ = b.SendText(ctx, chatID, sb.String())
@@ -194,13 +195,13 @@ func (b *Bot) handleSlashCommand(ctx context.Context, chatID int64, text string)
 			return true
 		}
 		var sb strings.Builder
-		sb.WriteString("Active Jobs:\n")
+		sb.WriteString("### Active Jobs\n")
 		for _, j := range jobs {
 			next := time.Unix(j.NextRunAt, 0).Format(time.RFC3339)
 			if j.IntervalSec > 0 {
-				fmt.Fprintf(&sb, "- #%d (every %dm, next %s): %s\n", j.ID, j.IntervalSec/60, next, j.Prompt)
+				fmt.Fprintf(&sb, "- **#%d** (every %dm, next `%s`): %s\n", j.ID, j.IntervalSec/60, next, j.Prompt)
 			} else {
-				fmt.Fprintf(&sb, "- #%d (once at %s): %s\n", j.ID, next, j.Prompt)
+				fmt.Fprintf(&sb, "- **#%d** (once at `%s`): %s\n", j.ID, next, j.Prompt)
 			}
 		}
 		_ = b.SendText(ctx, chatID, sb.String())
@@ -246,29 +247,54 @@ func (b *Bot) getUpdates(ctx context.Context, offset int64) ([]update, error) {
 	return parsed.Result, nil
 }
 
-// SendText sends text to chatID, splitting messages that exceed Telegram's 4096-char limit.
+// SendText sends formatted Markdown as Telegram HTML to chatID, falling back to plain text if needed.
 func (b *Bot) SendText(ctx context.Context, chatID int64, text string) error {
-	for _, chunk := range SplitMessage(text, 4000) {
-		payload, _ := json.Marshal(map[string]any{
-			"chat_id": chatID,
-			"text":    chunk,
-		})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.baseURL+"/sendMessage", bytes.NewReader(payload))
-		if err != nil {
-			return err
+	for _, chunk := range SplitMessage(text, 3400) {
+		formatted := format.MarkdownToTelegramHTML(chunk)
+		if len([]rune(formatted)) <= 4096 {
+			status, err := b.postMessage(ctx, map[string]any{
+				"chat_id":                  chatID,
+				"text":                     formatted,
+				"parse_mode":               "HTML",
+				"disable_web_page_preview": true,
+			})
+			if err == nil {
+				continue
+			}
+			if status != http.StatusBadRequest {
+				return err
+			}
 		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := b.sendClient.Do(req)
-		if err != nil {
+
+		// Plain-text fallback guarantees delivery even if HTML entities/tags overflow or get rejected.
+		if _, err := b.postMessage(ctx, map[string]any{
+			"chat_id":                  chatID,
+			"text":                     chunk,
+			"disable_web_page_preview": true,
+		}); err != nil {
 			return err
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("sendMessage HTTP %d", resp.StatusCode)
 		}
 	}
 	return nil
+}
+
+func (b *Bot) postMessage(ctx context.Context, body map[string]any) (int, error) {
+	payload, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.baseURL+"/sendMessage", bytes.NewReader(payload))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := b.sendClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, fmt.Errorf("sendMessage HTTP %d", resp.StatusCode)
+	}
+	return resp.StatusCode, nil
 }
 
 func (b *Bot) sendChatAction(ctx context.Context, chatID int64, action string) error {

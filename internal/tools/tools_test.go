@@ -163,4 +163,8 @@ func TestEmailSendViaResendHTTPS(t *testing.T) {
 	if payload["subject"] != "Test Subject" || payload["text"] != "Hello via Resend" {
 		t.Fatalf("unexpected payload: %+v", payload)
 	}
+	htmlBody, _ := payload["html"].(string)
+	if !strings.Contains(htmlBody, "Oplify Agent") || !strings.Contains(htmlBody, "Hello via Resend") {
+		t.Fatalf("expected styled HTML body in Resend payload, got: %q", htmlBody)
+	}
 }
