@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=ubuntu
 Group=ubuntu
+UMask=0077
 WorkingDirectory=/opt/oplify-agent
 EnvironmentFile=/opt/oplify-agent/.env
 Environment=GOMEMLIMIT=350MiB

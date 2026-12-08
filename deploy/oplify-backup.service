@@ -1,0 +1,9 @@
+[Unit]
+Description=Oplify Agent SQLite Daily Backup
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+UMask=0077
+ExecStart=/opt/oplify-agent/backup-db.sh

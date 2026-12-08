@@ -15,8 +15,9 @@ if ! grep -q '^vm.swappiness=10' /etc/sysctl.conf; then
   echo 'vm.swappiness=10' | sudo tee -a /etc/sysctl.conf
 fi
 
-sudo mkdir -p /opt/oplify-agent
+sudo mkdir -p /opt/oplify-agent/backups
 sudo chown -R ubuntu:ubuntu /opt/oplify-agent
+sudo chmod 700 /opt/oplify-agent /opt/oplify-agent/backups
 
 echo "VM prep complete. Next:"
 echo "1. Copy .env to /opt/oplify-agent/.env (chmod 600)"
