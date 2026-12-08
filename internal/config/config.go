@@ -110,7 +110,7 @@ func loadProviders() ([]ProviderConfig, error) {
 
 	var list []ProviderConfig
 	if key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); key != "" {
-		model := envOrDefault("GEMINI_MODEL", "gemini-2.5-flash")
+		model := envOrDefault("GEMINI_MODEL", "gemini-flash-lite-latest")
 		list = append(list, ProviderConfig{
 			Name:        "gemini",
 			BaseURL:     "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -118,6 +118,16 @@ func loadProviders() ([]ProviderConfig, error) {
 			Model:       model,
 			CooldownSec: 60,
 		})
+		fallbackModel := envOrDefault("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+		if fallbackModel != "" && fallbackModel != model {
+			list = append(list, ProviderConfig{
+				Name:        "gemini-fallback",
+				BaseURL:     "https://generativelanguage.googleapis.com/v1beta/openai",
+				APIKey:      key,
+				Model:       fallbackModel,
+				CooldownSec: 60,
+			})
+		}
 	}
 	if key := strings.TrimSpace(os.Getenv("GROQ_API_KEY")); key != "" {
 		model := envOrDefault("GROQ_MODEL", "llama-3.3-70b-versatile")

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,5 +71,44 @@ func TestRouterAllCooldown(t *testing.T) {
 	_, err = router.ChatFirstHealthy(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil)
 	if !errors.Is(err, ErrAllProvidersInCooldown) {
 		t.Fatalf("expected ErrAllProvidersInCooldown, got %v", err)
+	}
+}
+
+func TestRouterPreservesToolCallExtraContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"choices":[{
+				"message":{
+					"role":"assistant",
+					"tool_calls":[{
+						"id":"call_1",
+						"type":"function",
+						"function":{"name":"web_search","arguments":"{\"query\":\"go\"}"},
+						"extra_content":{"google":{"thought_signature":"sig123"}}
+					}]
+				}
+			}]
+		}`))
+	}))
+	defer srv.Close()
+
+	router := NewRouter([]config.ProviderConfig{
+		{Name: "gemini", BaseURL: srv.URL, APIKey: "k", Model: "gemini-flash-lite-latest", CooldownSec: 30},
+	}, 5*time.Second)
+
+	res, err := router.ChatFirstHealthy(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.ToolCalls) != 1 {
+		t.Fatalf("expected 1 tool call, got %d", len(res.ToolCalls))
+	}
+	b, err := json.Marshal(res.ToolCalls[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"thought_signature":"sig123"`) {
+		t.Fatalf("expected thought_signature preserved in marshaled tool call, got %s", string(b))
 	}
 }
